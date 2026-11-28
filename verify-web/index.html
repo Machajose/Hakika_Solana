@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Hakika - Verify a document</title>
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #ffffff; --text: #14202e; --muted: #5b6b7d; --line: #dde3ea;
+    --ok: #0b7a3b; --ok-bg: #e6f6ec; --warn: #9a5b00; --warn-bg: #fff3dc; --bad: #b3261e; --bad-bg: #fdeceb;
+    --brand: #123a6b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1620; --card:#18222f; --text:#e8eef5; --muted:#9fb0c3; --line:#2a3848;
+            --ok:#5fd18a; --ok-bg:#12301f; --warn:#f0b955; --warn-bg:#33270f; --bad:#ff8a80; --bad-bg:#3a1917; --brand:#7fb0f0; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 20px 16px 48px; }
+  header { text-align:center; padding: 12px 0 18px; }
+  header h1 { margin:0; font-size: 1.25rem; color: var(--brand); }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: .9rem; }
+  .card { background: var(--card); border:1px solid var(--line); border-radius: 12px; padding: 18px; margin-top: 14px; }
+  .status { border-radius: 10px; padding: 16px; text-align:center; font-weight: 700; font-size: 1.15rem; }
+  .status small { display:block; font-weight: 400; font-size: .85rem; margin-top: 6px; }
+  .ok   { background: var(--ok-bg);   color: var(--ok); }
+  .warn { background: var(--warn-bg); color: var(--warn); }
+  .bad  { background: var(--bad-bg);  color: var(--bad); }
+  .neutral { background: var(--bg); color: var(--muted); border:1px dashed var(--line); }
+  dl { margin: 0; display:grid; grid-template-columns: 130px 1fr; gap: 8px 12px; }
+  dt { color: var(--muted); font-size: .85rem; }
+  dd { margin: 0; font-weight: 600; word-break: break-word; }
+  .notice { margin-top: 14px; padding: 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: .88rem; }
+  .small { font-size: .78rem; color: var(--muted); word-break: break-all; margin-top: 12px; }
+  textarea { width:100%; min-height: 84px; padding: 10px; border:1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; font-size:.85rem; }
+  button { font: inherit; padding: 10px 14px; border-radius: 8px; border:1px solid var(--brand); background: var(--brand); color:#fff; cursor:pointer; }
+  button.secondary { background: transparent; color: var(--brand); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top: 10px; }
+  a { color: var(--brand); }
+  footer { text-align:center; color: var(--muted); font-size: .78rem; margin-top: 22px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1 id="inst">Document Verification</h1>
+    <p>Check that a document is genuine and unchanged</p>
+  </header>
+
+  <div id="result"></div>
+
+  <div class="card" id="scanCard">
+    <strong>Scan a document</strong>
+    <p class="small" style="margin-top:4px">Point your camera at the QR code on the document, or upload a photo of it.</p>
+    <video id="vid" playsinline muted style="display:none;width:100%;border-radius:8px;margin-top:8px"></video>
+    <canvas id="cv" style="display:none"></canvas>
+    <p id="scanMsg" class="small"></p>
+    <div class="row">
+      <button id="scanBtn">Scan with camera</button>
+      <button id="fileBtn" type="button">Upload a photo</button>
+    </div>
+    <input type="file" id="fileIn" accept="image/*" style="display:none">
+  </div>
+
+  <div class="card" id="pasteCard" hidden>
+    <strong>Paste the verification link</strong>
+    <p class="small" style="margin-top:4px">Normally you just scan the QR code on the document. If you only have the link text, paste it here.</p>
+    <textarea id="paste" placeholder="https://.../index.html#v2.xxxxxxxx..."></textarea>
+    <div class="row"><button id="pasteBtn">Verify</button></div>
+  </div>
+
+  <footer id="foot"></footer>
+</div>
+
+<script src="vendor/solana-web3.iife.min.js"></script>
+<script src="vendor/sha3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script src="config.js"></script>
+<script>
+(function () {
+  "use strict";
+  var CFG = window.MUTV_CONFIG;
+  var UNSET = "PASTE_PROGRAM_ID_HERE";
+  var VERSION = "MUTV1"; // must match anchor-service/src/hash.js
+
+  var $ = function (id) { return document.getElementById(id); };
+  $("inst").textContent = CFG.INSTITUTION + " - Document Verification";
+  $("foot").textContent = "Records are checked directly on the " + CFG.NETWORK_LABEL + ". No personal data is stored on the blockchain.";
+
+  // ---------- the fingerprint recipe (same as the issuing service) ----------
+  function clean(v) { return String(v == null ? "" : v).trim().normalize("NFC"); }
+  function fingerprintOf(f) {
+    var parts = [VERSION, f.docId, f.docType, f.regNo, f.name, f.program, f.issuedOn, f.salt].map(clean);
+    for (var i = 0; i < parts.length; i++) {
+      if (!parts[i] || parts[i].indexOf("|") !== -1) throw new Error("Invalid document data");
+    }
+    return "0x" + keccak256(parts.join("|"));
+  }
+
+  function decodePayload(b64url) {
+    var b64 = b64url.replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var o = JSON.parse(new TextDecoder().decode(bytes));
+    if (o.v !== 1) throw new Error("Unsupported version");
+    return { docId: o.d, docType: o.t, regNo: o.r, name: o.n, program: o.p, issuedOn: o.i, salt: o.s };
+  }
+
+  // ---------- read the chain (Solana: one small account per document, tries each RPC in order) ----------
+  function hexToBytes(h) { h = h.replace(/^0x/, ""); var o = new Uint8Array(32); for (var i = 0; i < 32; i++) o[i] = parseInt(h.substr(i * 2, 2), 16); return o; }
+  async function readChain(hash) {
+    var W = solanaWeb3, enc = new TextEncoder();
+    var programId = new W.PublicKey(CFG.PROGRAM_ID), issuer = new W.PublicKey(CFG.ISSUER_PUBKEY);
+    var pda = W.PublicKey.findProgramAddressSync([enc.encode("doc"), issuer.toBytes(), hexToBytes(hash)], programId)[0];
+    var lastErr;
+    for (var i = 0; i < CFG.RPC_URLS.length; i++) {
+      try {
+        var info = await new W.Connection(CFG.RPC_URLS[i], "confirmed").getAccountInfo(pda);
+        if (!info || !info.owner.equals(programId) || info.data.length < 90) return { exists: false };
+        var d = info.data, dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+        return { exists: true, issuedAt: Number(dv.getBigInt64(72, true)), revokedAt: Number(dv.getBigInt64(80, true)), revoked: d[88] === 1, issuer: CFG.ISSUER_PUBKEY };
+      } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error("Could not reach the blockchain");
+  }
+
+  // ---------- drawing (textContent only: document data is never inserted as HTML) ----------
+  function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+  function fmt(ts) { return ts ? new Date(ts * 1000).toLocaleString() : "-"; }
+
+  function showStatus(kind, title, sub) {
+    var s = el("div", "status " + kind, title);
+    if (sub) s.appendChild(el("small", null, sub));
+    return s;
+  }
+
+  // ---------- check against the paper: the verifier types what is printed on the document ----------
+  function norm(v) { return String(v == null ? "" : v).normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim(); }
+  function paperCheck(fields) {
+    var box = el("div", "card"); box.style.marginTop = "14px";
+    box.appendChild(el("strong", null, "Check against the paper"));
+    box.appendChild(el("p", "small", "Type the name or the registration number printed on the document you are holding."));
+    var inp = document.createElement("input"); inp.type = "text"; inp.placeholder = "Name or registration number";
+    inp.style.cssText = "width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);font:inherit;margin-top:6px";
+    var out = el("div"); out.style.marginTop = "10px";
+    var row = el("div", "row"); var b = el("button", null, "Check");
+    b.onclick = function () {
+      var v = norm(inp.value); out.textContent = "";
+      if (!v) { out.appendChild(showStatus("neutral", "Type something first")); return; }
+      if (v === norm(fields.name) || v === norm(fields.regNo)) out.appendChild(showStatus("ok", "MATCHES", "What you typed matches this record."));
+      else out.appendChild(showStatus("bad", "DOES NOT MATCH", "The document in your hand does not match this record. Do not accept it."));
+    };
+    row.appendChild(b); box.appendChild(inp); box.appendChild(row); box.appendChild(out);
+    return box;
+  }
+
+  function render(fields, hash, chainRes, opts) {
+    var root = $("result"); root.textContent = "";
+    var card = el("div", "card");
+    if (!chainRes) {
+      card.appendChild(showStatus("bad", "Could not check", "The blockchain could not be reached. Check your internet and try again."));
+    } else if (!chainRes.exists) {
+      card.appendChild(showStatus("bad", "NOT VERIFIED", "No matching record was found. This document may be forged, altered, or not issued by " + CFG.INSTITUTION + "."));
+    } else if (chainRes.revoked) {
+      card.appendChild(showStatus("warn", "REVOKED", "This document was issued but has since been cancelled by the issuer. Do not rely on it."));
+    } else {
+      card.appendChild(showStatus("ok", "GENUINE", "This document matches an official record issued by " + CFG.INSTITUTION + "."));
+    }
+
+    if (fields) {
+      var dl = el("dl"); dl.style.marginTop = "16px";
+      [["Name", fields.name], ["Reg. number", fields.regNo], ["Programme", fields.program], ["Document", fields.docType],
+       ["Issued on", fields.issuedOn], ["Document ID", fields.docId]].forEach(function (p) {
+        dl.appendChild(el("dt", null, p[0])); dl.appendChild(el("dd", null, p[1]));
+      });
+      card.appendChild(dl);
+      card.appendChild(el("div", "notice", "IMPORTANT: confirm that the details above match the document in your hand. A genuine QR code copied onto a different document would still show these details."));
+      card.appendChild(paperCheck(fields));
+      card.appendChild(el("div", "small", "Also compare the name with the holder's national ID or student ID. Only trust this page if its address is the official one printed on the certificate."));
+    }
+
+    if (chainRes && chainRes.exists) {
+      var d2 = el("dl"); d2.style.marginTop = "16px";
+      d2.appendChild(el("dt", null, "Recorded on-chain")); d2.appendChild(el("dd", null, fmt(chainRes.issuedAt)));
+      if (chainRes.revoked) { d2.appendChild(el("dt", null, "Revoked on")); d2.appendChild(el("dd", null, fmt(chainRes.revokedAt))); }
+      card.appendChild(d2);
+    }
+
+    if (hash) card.appendChild(el("div", "small", "Fingerprint: " + hash));
+    if (CFG.PROGRAM_ID !== UNSET) {
+      var p = el("div", "small"); p.appendChild(document.createTextNode("Solana program: "));
+      var a = el("a", null, CFG.PROGRAM_ID); a.href = "https://explorer.solana.com/address/" + CFG.PROGRAM_ID + (CFG.CLUSTER === "mainnet-beta" ? "" : "?cluster=" + CFG.CLUSTER); a.target = "_blank"; a.rel = "noopener noreferrer";
+      p.appendChild(a); card.appendChild(p);
+    }
+
+    if (opts && opts.canTamper) {
+      var row = el("div", "row");
+      var b = el("button", "secondary", "Demo: change one letter and re-check");
+      b.onclick = function () { runDemoTamper(fields); };
+      row.appendChild(b); card.appendChild(row);
+    }
+    root.appendChild(card);
+  }
+
+  async function check(fields, opts) {
+    var root = $("result"); root.textContent = "";
+    var c = el("div", "card"); c.appendChild(showStatus("neutral", "Checking...")); root.appendChild(c);
+    var hash;
+    try { hash = fingerprintOf(fields); } catch (e) { return render(null, null, { exists: false }); }
+    if (CFG.PROGRAM_ID === UNSET) {
+      root.textContent = "";
+      var card = el("div", "card");
+      card.appendChild(showStatus("neutral", "Not connected", "This page has not been connected to a contract yet. Set PROGRAM_ID and ISSUER_PUBKEY in config.js."));
+      card.appendChild(el("div", "small", "Fingerprint computed from this document: " + hash));
+      root.appendChild(card); return;
+    }
+    var res = null;
+    try { res = await readChain(hash); } catch (e) { res = null; }
+    render(fields, hash, res, opts);
+  }
+
+  function runDemoTamper(fields) {
+    var t = Object.assign({}, fields);
+    // change exactly one character of the name
+    t.name = t.name.length > 1 ? t.name.slice(0, -1) + (t.name.slice(-1) === "a" ? "o" : "a") : t.name + "x";
+    check(t, { canTamper: false });
+  }
+
+  // ---------- v2 QR: the link holds only a ticket. The verifier types the name/reg. number to unlock the details ----------
+  async function ticketFlow(docId, token) {
+    var root = $("result"); root.textContent = "";
+    var c = el("div", "card"); c.appendChild(showStatus("neutral", "Looking up...")); root.appendChild(c);
+    var r = null, down = false;
+    try { r = await fetch(CFG.API_BASE + "/lookup?d=" + encodeURIComponent(docId) + "&t=" + encodeURIComponent(token)); } catch (e) { down = true; }
+    root.textContent = "";
+    var card = el("div", "card"); root.appendChild(card);
+    if (down) { card.appendChild(showStatus("bad", "Could not check", "The verification service could not be reached. Try again.")); return; }
+    if (!r.ok) { card.appendChild(showStatus("bad", "NOT VERIFIED", "This QR code is not recognised. The document may be forged or altered.")); return; }
+    var info = await r.json();
+    card.appendChild(showStatus("neutral", "Document found", "Type the name or registration number printed on the document to see and verify its details."));
+    var inp = document.createElement("input"); inp.type = "text"; inp.placeholder = "Name or registration number";
+    inp.style.cssText = "width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);font:inherit;margin-top:12px";
+    var out = el("div"); out.style.marginTop = "10px";
+    var row = el("div", "row"); var b = el("button", null, "Verify");
+    b.onclick = async function () {
+      out.textContent = "";
+      var typed = inp.value.trim(); if (!typed) { out.appendChild(showStatus("neutral", "Type something first")); return; }
+      try {
+        var rr = await fetch(CFG.API_BASE + "/reveal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ d: docId, t: token, typed: typed }) });
+        var j = await rr.json();
+        if (rr.status === 429) { out.appendChild(showStatus("warn", "Too many wrong attempts", "Try again in about " + j.retryAfterMinutes + " minutes.")); return; }
+        if (!rr.ok) { out.appendChild(showStatus("bad", "NOT VERIFIED", "This QR code is not recognised.")); return; }
+        if (!j.match) { out.appendChild(showStatus("bad", "DOES NOT MATCH", "That does not match this document. " + j.attemptsLeft + " attempts left.")); return; }
+        check(j.fields, { canTamper: true });
+      } catch (e) { out.appendChild(showStatus("bad", "Could not check", "Try again.")); }
+    };
+    row.appendChild(b); card.appendChild(inp); card.appendChild(row); card.appendChild(out);
+    card.appendChild(el("div", "small", "Issued in " + info.issuedYear + ". Fingerprint to check on Solana: " + info.docHash));
+  }
+
+  function start() {
+    var h = location.hash.replace(/^#/, "");
+    var m = /^v2\.([0-9a-fA-F-]{36})\.([A-Za-z0-9_-]{22})$/.exec(h);
+    if (m) return ticketFlow(m[1], m[2]);
+    if (!h) { $("result").appendChild(function () { var c = el("div", "card"); c.appendChild(showStatus("neutral", "Scan a document's QR code to begin")); return c; }()); $("pasteCard").hidden = false; return; }
+    try { check(decodePayload(h), { canTamper: true }); }
+    catch (e) { render(null, null, { exists: false }); $("pasteCard").hidden = false; }
+  }
+
+  $("pasteBtn").onclick = function () {
+    var v = $("paste").value.trim(); var i = v.indexOf("#");
+    if (i >= 0) location.hash = v.slice(i + 1); else location.hash = v;
+    location.reload();
+  };
+
+  // ---- in-page QR scanning (camera or photo) ----
+  var stream = null, scanning = false;
+  function gotText(t) {
+    var i = t.indexOf("#");
+    if (i < 0) { $("scanMsg").textContent = "That QR code is not a Hakika document."; return false; }
+    location.hash = t.slice(i + 1); location.reload(); return true;
+  }
+  function stopCam() { scanning = false; if (stream) { stream.getTracks().forEach(function (tr) { tr.stop(); }); stream = null; } $("vid").style.display = "none"; }
+  function tick() {
+    if (!scanning) return;
+    var v = $("vid"), c = $("cv");
+    if (v.readyState === v.HAVE_ENOUGH_DATA && v.videoWidth) {
+      c.width = v.videoWidth; c.height = v.videoHeight;
+      var x = c.getContext("2d"); x.drawImage(v, 0, 0, c.width, c.height);
+      var d = x.getImageData(0, 0, c.width, c.height);
+      var r = window.jsQR && jsQR(d.data, d.width, d.height);
+      if (r && r.data) { stopCam(); if (gotText(r.data)) return; }
+    }
+    requestAnimationFrame(tick);
+  }
+  $("scanBtn").onclick = function () {
+    $("scanMsg").textContent = "";
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $("scanMsg").textContent = "Camera not available here. Use your phone camera app, or upload a photo."; return; }
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then(function (s) {
+      stream = s; var v = $("vid"); v.srcObject = s; v.style.display = "block"; v.play(); scanning = true; requestAnimationFrame(tick);
+    }).catch(function () { $("scanMsg").textContent = "Camera permission was denied. Allow the camera, or upload a photo."; });
+  };
+  $("fileBtn").onclick = function () { $("fileIn").click(); };
+  $("fileIn").onchange = function (e) {
+    var f = e.target.files[0]; if (!f) return;
+    var img = new Image();
+    img.onload = function () {
+      var c = $("cv"); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      var x = c.getContext("2d"); x.drawImage(img, 0, 0);
+      var d = x.getImageData(0, 0, c.width, c.height);
+      var r = window.jsQR && jsQR(d.data, d.width, d.height);
+      if (r && r.data) gotText(r.data); else $("scanMsg").textContent = "No QR code found in that photo. Try a clearer, closer picture.";
+    };
+    img.src = URL.createObjectURL(f);
+  };
+  window.addEventListener("hashchange", start);
+  start();
+})();
+</script>
+</body>
+</html>
