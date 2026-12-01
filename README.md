@@ -2,7 +2,7 @@
 
 # Hakika, on Solana
 
-**Scan it. Know it's real.**
+**Trust, Verified.**
 
 Tamper-proof university credentials. A fingerprint of every certificate lives on Solana, and anyone can check it from a QR code in seconds.
 
@@ -22,11 +22,11 @@ Tamper-proof university credentials. A fingerprint of every certificate lives on
 
 | | |
 |---|---|
-| Verify a document | https://merry-sopapillas-03c876.netlify.app |
+| Verify a document |//https://inspiring-chaja-007502.netlify.app/ |
 | Solana program (devnet) | [`HHuQH1QbVPDoSp2VUYLHKMQdRAea2ZZmbTYhse8LNSxj`](https://explorer.solana.com/address/HHuQH1QbVPDoSp2VUYLHKMQdRAea2ZZmbTYhse8LNSxj?cluster=devnet) |
 | Issuer wallet | [`CoDCsXAtJZBhjF255teaxFDJi5ZGhZefc8yhvzhFifD6`](https://explorer.solana.com/address/CoDCsXAtJZBhjF255teaxFDJi5ZGhZefc8yhvzhFifD6?cluster=devnet) |
-| Code | [REPO LINK] |
-| Demo video | [DEMO VIDEO LINK] |
+| Code | https://github.com/Machajose/Hakika_Solana |
+| Demo video | https://vimeo.com/1250897880?fl=pl&fe=sh |
 
 ## The problem
 
